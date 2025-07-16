@@ -1,0 +1,7 @@
+gradio==4.31.5
+openai==1.30.1 # This client is compatible with Ollama's API
+TTS==0.22.0
+vosk==0.3.45
+sounddevice==0.4.6
+numpy==1.26.4
+pydub==0.25.1
