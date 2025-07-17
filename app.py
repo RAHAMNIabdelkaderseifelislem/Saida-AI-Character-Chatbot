@@ -16,7 +16,7 @@ AUDIO_DIR = "audio"
 os.makedirs(AUDIO_DIR, exist_ok=True)
 
 # Ollama settings
-OLLAMA_MODEL = 'phi3' # Or mistral, gemma:2b
+OLLAMA_MODEL = 'gemma-3' # Or mistral, gemma:2b
 OLLAMA_CLIENT = OpenAI(
     base_url='http://localhost:11434/v1',
     api_key='ollama' # required, but unused
@@ -41,10 +41,9 @@ else:
 
 # Coqui Text-to-Speech settings
 print("Loading TTS models... This may take a moment.")
-tts_models = {
-    "Arabic": TTS("tts_models/ar/mai/mai").to("cuda"),
-    "English": TTS("tts_models/en/ljspeech/tacotron2-DDC").to("cuda")
-}
+# We load one high-quality multilingual model to handle all languages.
+# This is more efficient on memory.
+tts_model = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to("cuda")
 print("TTS models loaded.")
 
 # Character configuration
@@ -52,26 +51,31 @@ CHARACTERS = {
     "🧓 Cheikh Bouamama": {
         "prompt_file": "characters/cheikh_bouamama.txt",
         "tts_model": "Arabic",
+        "voice_file": "character_voices/cheikh_bouamama_voice.wav",
         "emoji": "🧓"
     },
     "👩 Fatma l'Moudjahida": {
         "prompt_file": "characters/fatma_moudjahida.txt",
         "tts_model": "Arabic",
+        "voice_file": "character_voices/fatma_moudjahida_voice.wav",
         "emoji": "👩"
     },
     "👨‍💻 Zaki the Coder": {
         "prompt_file": "characters/zaki_the_coder.txt",
         "tts_model": "Arabic",
+        "voice_file": "character_voices/zaki_the_coder_voice.wav",
         "emoji": "👨‍💻"
     },
     "👩‍🎓 Emma the Intern": {
         "prompt_file": "characters/emma_intern.txt",
         "tts_model": "English",
+        "voice_file": "character_voices/emma_intern_voice.wav",
         "emoji": "👩‍🎓"
     },
     "🤖 Sensei Bot": {
         "prompt_file": "characters/sensei_bot.txt",
         "tts_model": "English",
+        "voice_file": "character_voices/sensei_bot_voice.wav",
         "emoji": "🤖"
     }
 }
@@ -89,11 +93,15 @@ def get_llm_response(user_input, character_name, history):
     print(f"Getting LLM response for {character_name}...")
     system_prompt = load_character_prompt(character_name)
     
+    # Create a clean history for the API call, excluding the last entry with `None`
+    api_history = history[:-1]
+
     # Format history for the API
     messages = [{"role": "system", "content": system_prompt}]
-    for user_msg, ai_msg in history:
-        messages.append({"role": "user", "content": user_msg})
-        messages.append({"role": "assistant", "content": ai_msg})
+    for user_msg, ai_msg in api_history:
+        if user_msg: messages.append({"role": "user", "content": user_msg})
+        if ai_msg: messages.append({"role": "assistant", "content": ai_msg})
+    
     messages.append({"role": "user", "content": user_input})
 
     try:
@@ -107,19 +115,35 @@ def get_llm_response(user_input, character_name, history):
         print(f"Error calling Ollama: {e}")
         return "Sorry, I'm having trouble connecting to my brain (Ollama). Is it running?"
 
+
 def synthesize_speech(text, character_name):
     """Converts text to speech and saves it as a WAV file."""
     print("Synthesizing speech...")
-    tts_model_key = CHARACTERS[character_name]["tts_model"]
-    tts = tts_models[tts_model_key]
     
+    config = CHARACTERS[character_name]
+    language_code = "ar" if config["tts_model"] == "Arabic" else "en"
+    voice_clip_path = config["voice_file"]
+
+    if not os.path.exists(voice_clip_path):
+        print(f"!!! WARNING: Voice clip not found at {voice_clip_path}. Using default voice.")
+        # Fallback if a voice clip is missing
+        voice_clip_path = "character_voices/emma_intern_voice.wav" if os.path.exists("character_voices/emma_intern_voice.wav") else None
+        if not voice_clip_path:
+             print("!!! ERROR: No fallback voice clip found. Cannot synthesize speech.")
+             return None
+
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    # Sanitize character name for filename
     safe_char_name = character_name.split(" ")[1].lower() if " " in character_name else character_name.lower()
     output_filename = os.path.join(AUDIO_DIR, f"{safe_char_name}_{timestamp}.wav")
     
     try:
-        tts.tts_to_file(text=text, file_path=output_filename)
+        # Pass the language code and the speaker's voice clip to the TTS function
+        tts_model.tts_to_file(
+            text=text, 
+            file_path=output_filename, 
+            speaker_wav=voice_clip_path, 
+            language=language_code
+        )
         print(f"Audio saved to {output_filename}")
         return output_filename
     except Exception as e:
@@ -184,13 +208,6 @@ def chat_logic(user_text, user_audio, character_selection, chat_history_state):
 css = """
 body { font-family: 'Segoe UI', 'Tajawal', sans-serif; }
 .gradio-container { background-color: #f0f2f6; }
-.chatbot {
-    background-color: #FFFFFF;
-    border-radius: 10px;
-    box-shadow: 0 4px 8px 0 rgba(0,0,0,0.1);
-}
-.message.user { background: #E1F5E1 !important; /* Light Green */ }
-.message.bot { background: #F8F8F8 !important; }
 .panel-header {
     background-color: #006233; /* Dark Green */
     color: white;
@@ -266,9 +283,9 @@ with gr.Blocks(theme=gr.themes.Soft(), css=css) as app:
                 
                 gr.Markdown("### استمع للرد")
                 # Audio Output
+                # NEW, CORRECTED CODE
                 audio_output = gr.Audio(
-                    label="🔊 رد الشخصية",
-                    autoplay=False
+                    label="🔊 رد الشخصية"
                 )
 
     # --- 5. CONNECTING COMPONENTS ---
